@@ -3,9 +3,8 @@
 # Source di-clone langsung dari GitHub saat build, jadi build context cukup
 # folder ini saja:
 #
-#   ./build.sh                       (disarankan: kunci commit + tag + push GHCR)
+#   ./build.sh                       (disarankan: kunci commit + versi Headroom + push GHCR)
 #   podman build --format docker -t ghcr.io/varkir/9router:latest .
-#   podman build --format docker --build-arg NINEROUTER_REF=v0.5.109 -t ghcr.io/varkir/9router:0.5.109 .
 #
 # NINEROUTER_COMMIT (sha lengkap) mengunci source ke satu commit. build.sh
 # mengisinya dari "git ls-remote", jadi cache layer clone otomatis batal saat
@@ -13,10 +12,14 @@
 #
 # Berbeda dengan Dockerfile upstream, image ini:
 #   - bisa jalan sebagai root (lalu turun ke user node) ATAU langsung sebagai
-#     uid 1000 (--userns=keep-id di Podman rootless) tanpa error su-exec;
-#   - punya HEALTHCHECK ke /api/health.
-
-ARG NODE_IMAGE=docker.io/library/node:22-alpine
+#     uid 1000 (--userns=keep-id di Podman rootless) tanpa error;
+#   - punya HEALTHCHECK ke /api/health;
+#   - menyertakan Headroom (https://github.com/chopratejas/headroom) di
+#     127.0.0.1:8787; 9Router memanggil /v1/compress-nya (Token Saver).
+#
+# Base image Debian (glibc), bukan Alpine: wheel headroom-ai hanya tersedia
+# untuk manylinux.
+ARG NODE_IMAGE=docker.io/library/node:22-trixie-slim
 ARG NPM_REGISTRY=https://registry.npmjs.org/
 
 # ---------------------------------------------------------------- source ----
@@ -24,19 +27,24 @@ FROM ${NODE_IMAGE} AS source
 ARG NINEROUTER_REPO=https://github.com/decolua/9router.git
 ARG NINEROUTER_REF=
 ARG NINEROUTER_COMMIT=
-RUN apk add --no-cache git
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+# Upstream menaikkan versi rilis npm di cli/package.json saja; dashboard membaca
+# package.json root, jadi tanpa sinkron ini muncul "New version available" palsu.
 RUN git clone --depth 1 ${NINEROUTER_REF:+--branch "$NINEROUTER_REF"} "${NINEROUTER_REPO}" . \
  && if [ -n "$NINEROUTER_COMMIT" ] && [ "$(git rev-parse HEAD)" != "$NINEROUTER_COMMIT" ]; then \
       git fetch --depth 1 origin "$NINEROUTER_COMMIT" && git checkout -q FETCH_HEAD; \
     fi \
  && git rev-parse HEAD > /src/.git-commit \
- && rm -rf .git
+ && rm -rf .git \
+ && node -e 'const fs=require("fs"); if (fs.existsSync("cli/package.json")) { const p=JSON.parse(fs.readFileSync("package.json")); p.version=JSON.parse(fs.readFileSync("cli/package.json")).version; fs.writeFileSync("package.json", JSON.stringify(p, null, 2)+"\n"); }'
 
 # --------------------------------------------------------------- builder ----
 FROM ${NODE_IMAGE} AS builder
 ARG NPM_REGISTRY
-RUN apk add --no-cache python3 make g++ linux-headers
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
 COPY --from=source /src/package.json ./
@@ -57,14 +65,30 @@ RUN npm run build
 FROM ${NODE_IMAGE} AS runner
 WORKDIR /app
 
-RUN apk add --no-cache su-exec ffmpeg tini
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ffmpeg tini wget ca-certificates python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+
+# Headroom di venv sendiri. build.sh mengisi HEADROOM_VERSION dari PyPI, jadi
+# layer ini dibangun ulang hanya saat ada rilis baru.
+ARG HEADROOM_VERSION=
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -m venv /opt/headroom \
+ && /opt/headroom/bin/pip install "headroom-ai[proxy,code]${HEADROOM_VERSION:+==$HEADROOM_VERSION}" \
+ && /opt/headroom/bin/headroom --version
 
 ENV NODE_ENV=production \
     PORT=20128 \
     HOSTNAME=0.0.0.0 \
     NEXT_TELEMETRY_DISABLED=1 \
     DATA_DIR=/app/data \
-    HOME=/app/data-home
+    HOME=/app/data-home \
+    PATH=/opt/headroom/bin:$PATH \
+    HEADROOM_HOST=127.0.0.1 \
+    HEADROOM_PORT=8787 \
+    HEADROOM_WORKSPACE_DIR=/app/data/headroom \
+    HEADROOM_BEACON=off \
+    PYTHONUNBUFFERED=1
 
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/static ./.next/static
@@ -88,6 +112,7 @@ RUN chmod 0755 /usr/local/bin/entrypoint.sh \
 ARG NINEROUTER_REF=
 ARG NINEROUTER_COMMIT=
 ARG IMAGE_VERSION=
+ARG HEADROOM_VERSION=
 ARG IMAGE_SOURCE=https://github.com/varkir/9router
 # image.source dipakai GHCR untuk menautkan package ke repo varkir/9router.
 LABEL org.opencontainers.image.title="9router" \
@@ -96,7 +121,8 @@ LABEL org.opencontainers.image.title="9router" \
       org.opencontainers.image.url="https://github.com/decolua/9router" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
-      org.opencontainers.image.revision="${NINEROUTER_COMMIT}"
+      org.opencontainers.image.revision="${NINEROUTER_COMMIT}" \
+      io.github.varkir.headroom.version="${HEADROOM_VERSION}"
 
 VOLUME ["/app/data"]
 EXPOSE 20128
@@ -104,5 +130,5 @@ EXPOSE 20128
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
   CMD wget -qO- "http://127.0.0.1:${PORT}/api/health" >/dev/null || exit 1
 
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["node", "custom-server.js"]

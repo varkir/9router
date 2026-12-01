@@ -2,6 +2,8 @@
 
 Image Podman untuk [decolua/9router](https://github.com/decolua/9router): router AI
 (endpoint kompatibel OpenAI/Anthropic) + dashboard web, port **20128**.
+Satu image sudah berisi [Headroom](https://github.com/chopratejas/headroom)
+(kompresi konteks, fitur *Token Saver* 9Router). Lihat bagian 1a.
 
 > Packaging tidak resmi untuk Podman. Repo ini hanya berisi `Containerfile` + dokumentasi;
 > source 9router di-clone dari upstream saat build. Lisensi aplikasi: MIT (lihat upstream).
@@ -12,12 +14,13 @@ secara manual dengan `podman run` — tanpa compose.
 ```text
 /mnt/varkir/Podman/9router/
 ├── Containerfile      # build image (clone source dari GitHub saat build)
-├── build.sh           # build + tag versi + upload ke ghcr.io/varkir/9router
-├── entrypoint.sh      # urus izin /app/data, jalan sebagai root atau keep-id
+├── build.sh           # build 9Router + Headroom, tag latest, upload ke ghcr.io/varkir/9router
+├── entrypoint.sh      # urus izin /app/data, start Headroom, lalu jalankan 9Router
 ├── .env.example       # template variabel lingkungan
 ├── .env               # rahasia Anda (JWT_SECRET, INITIAL_PASSWORD, ...) — jangan di-commit
 ├── data/              # data persisten → /app/data di container (db/data.sqlite, dll.)
 ├── README.md
+├── PANDUAN-UPDATE.md  # langkah update singkat
 └── AGENTS.md          # catatan untuk agent AI / maintainer
 ```
 
@@ -32,6 +35,7 @@ secara manual dengan `podman run` — tanpa compose.
 | Network      | `varkir` (10.20.0.0/24, gateway 10.20.0.1)   |
 | IP container | `10.20.0.13`                                 |
 | Port         | `20128` (dipublish juga ke host)             |
+| Headroom     | `127.0.0.1:8787` di dalam container (tidak dipublish) |
 | Data         | `/mnt/varkir/Podman/9router/data` → `/app/data` |
 
 ### Build & upload ke GitHub Packages
@@ -41,22 +45,23 @@ cd /mnt/varkir/Podman/9router
 ./build.sh
 ```
 
-`build.sh` mengambil commit terbaru `decolua/9router`, membaca versinya dari
-`package.json`, build image, lalu memberi tag dan meng-upload ke
-[ghcr.io/varkir/9router](https://github.com/varkir/9router/pkgs/container/9router):
+`build.sh` mengambil commit terbaru `decolua/9router` dan versi terbaru
+`headroom-ai` dari PyPI, build image, lalu meng-upload ke
+[ghcr.io/varkir/9router](https://github.com/varkir/9router/pkgs/container/9router).
+Hanya ada **satu tag: `latest`**. Versi di dalamnya tercatat sebagai label image:
 
-| Tag | Contoh | Keterangan |
-|-----|--------|------------|
-| `latest` | `ghcr.io/varkir/9router:latest` | Build terakhir dari branch `master` |
-| `<versi>` | `ghcr.io/varkir/9router:0.5.111` | Versi 9router upstream |
-| `<versi>-<sha>` | `ghcr.io/varkir/9router:0.5.111-3a978a6` | Versi + commit upstream (tidak berubah) |
+```bash
+podman inspect ghcr.io/varkir/9router:latest --format \
+  '9router {{index .Config.Labels "org.opencontainers.image.version"}} - headroom {{index .Config.Labels "io.github.varkir.headroom.version"}}'
+```
 
-Tag dibuat langsung dengan nama `ghcr.io/varkir/9router:*` (juga saat `PUSH=0`), jadi perintah run di bawah
+Tag dibuat langsung dengan nama GHCR (juga saat `PUSH=0`), jadi perintah run di bawah
 langsung memakai hasil build terbaru.
 
 ```bash
 PUSH=0 ./build.sh                    # build saja, tanpa upload
-NINEROUTER_REF=v0.5.109 ./build.sh   # build tag tertentu (tag latest tidak disentuh)
+NINEROUTER_REF=v0.5.109 ./build.sh   # build tag/branch 9Router tertentu
+HEADROOM_VERSION=0.44.0 ./build.sh   # build versi Headroom tertentu
 ./build.sh --no-cache                # argumen tambahan diteruskan ke podman build
 ```
 
@@ -90,16 +95,15 @@ Contoh membuat nilai acak: `openssl rand -hex 32`.
 ### Jalankan
 
 ```bash
-podman run -d \
-  --name 9router \
-  --network varkir \
-  --ip 10.20.0.13 \
-  -p 20128:20128 \
-  --userns=keep-id \
-  --env-file /mnt/varkir/Podman/9router/.env \
+podman run -d --name 9router --network varkir --ip 10.20.0.13 -p 20128:20128 \
+  --userns=keep-id --env-file /mnt/varkir/Podman/9router/.env \
   -v /mnt/varkir/Podman/9router/data:/app/data:Z \
-  --restart always \
-  ghcr.io/varkir/9router:latest
+  --restart always ghcr.io/varkir/9router:latest
+```
+
+atau pakai image
+```bash
+podman pull ghcr.io/decolua/9router:latest
 ```
 
 - `--userns=keep-id` → uid 1000 di container = user Anda di host, jadi file di
@@ -123,6 +127,43 @@ Endpoint API untuk klien (Claude Code, Codex, Cursor, dll.): `http://<host>:2012
 Setiap klien yang bukan localhost **wajib** mengirim API key 9router (`Authorization: Bearer sk-...`).
 Contoh OpenWebUI (satu network `varkir`): Admin Settings → Connections → OpenAI API →
 URL `http://10.20.0.13:20128/v1`, Key = API key dari dashboard 9router.
+
+### 1a. Headroom (kompresi konteks)
+
+Headroom jalan otomatis di container yang sama, di `127.0.0.1:8787`.
+Klien tetap memakai `http://<host>:20128/v1`. Alurnya:
+
+```text
+Klien -> 9Router :20128 -> Headroom /v1/compress (127.0.0.1:8787)
+                        -> 9Router -> provider
+```
+
+Aktifkan sekali di dashboard:
+
+1. Buka **Endpoint → Token Saver → Headroom**.
+2. Pastikan URL `http://localhost:8787`, lalu klik *recheck status*.
+3. Nyalakan toggle Headroom.
+
+Setting ini tersimpan di `data/`. Bila Headroom mati atau error, 9Router tetap
+mengirim request asli (fail open). Data Headroom (statistik hemat token) ada di
+`data/headroom/`.
+
+Cek Headroom dari host:
+
+```bash
+podman exec 9router wget -qO- http://127.0.0.1:8787/readyz
+podman exec 9router headroom --version
+```
+
+- Matikan Headroom: tambahkan `HEADROOM_ENABLED=0` di `.env`, lalu buat ulang container.
+- Opsi tambahan `headroom proxy` lewat `HEADROOM_ARGS` di `.env`, mis.
+  `HEADROOM_ARGS=--no-code-aware`. Kompresi kode (paket `[code]`) aktif secara default.
+- Beacon anonim Headroom (kirim ringkasan sesi ke Headroom Labs) dimatikan di image
+  dengan `HEADROOM_BEACON=off`. Isi `HEADROOM_BEACON=on` di `.env` untuk menyalakannya.
+- Jangan klik *Start* Headroom di dashboard: proxy sudah dijalankan entrypoint,
+  jadi start kedua bentrok di port 8787.
+- Instal extras dari dashboard (mis. `[ml]`) tidak didukung: venv `/opt/headroom`
+  milik root dan hilang saat container dibuat ulang. Tambahkan di `Containerfile`.
 
 ### Auto-start setelah reboot (rootless)
 
@@ -156,9 +197,9 @@ podman rm -f 9router
 podman image prune -f
 ```
 
-Kalau upstream belum punya commit baru, `build.sh` memakai cache sehingga
-selesai dalam hitungan detik. Rollback: jalankan ulang container dengan tag
-versi lama, misalnya `ghcr.io/varkir/9router:0.5.111-3a978a6`.
+Kalau upstream 9Router dan Headroom belum berubah, `build.sh` memakai cache
+sehingga selesai dalam hitungan detik. Rollback: build ulang versi lama, misalnya
+`NINEROUTER_REF=v0.5.109 HEADROOM_VERSION=0.43.0 ./build.sh`, lalu buat ulang container.
 
 ### Backup
 
@@ -292,7 +333,10 @@ podman run -d --name 9router \
 | `ENABLE_REQUEST_LOGS` | `false` | Log request/response |
 | `BASE_URL` | `http://localhost:20128` | URL instance dari dalam container |
 | `SEARXNG_URL` | — | Mis. `http://10.20.0.3:8080/search` (SearXNG di varkir) |
-| `HEADROOM_URL` | — | Sidecar Headroom, mis. `http://headroom:8787` |
+| `HEADROOM_URL` | `http://localhost:8787` | URL Headroom untuk 9Router; default = Headroom di image |
+| `HEADROOM_ENABLED` | `1` | `0` = entrypoint tidak menjalankan Headroom |
+| `HEADROOM_BEACON` | `off` | `on` = kirim ringkasan sesi anonim ke Headroom Labs |
+| `HEADROOM_ARGS` | — | Argumen tambahan `headroom proxy`, mis. `--no-code-aware` |
 | `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | — | Proxy keluar ke provider |
 | `DATA_DIR` | `/app/data` | Sudah diset di image, jangan diubah |
 | `PORT` | `20128` | Port di dalam container |
@@ -312,6 +356,7 @@ Daftar lengkap: `.env.example` di repo upstream.
 | Login ditolak "Default password must be changed" | Isi `INITIAL_PASSWORD` di `.env`, lalu `podman rm -f 9router` dan run ulang |
 | Container hilang setelah reboot | Aktifkan `podman-restart.service` + linger (bagian 1) |
 | Build gagal di `npm install` | Ulangi; atau pakai mirror: `--build-arg NPM_REGISTRY=https://registry.npmmirror.com/` |
+| Status Headroom di dashboard *not running* | `podman logs 9router \| grep -i headroom`; cek `podman exec 9router wget -qO- http://127.0.0.1:8787/readyz` |
 | Port 20128 sudah dipakai | Ganti sisi host: `-p 20129:20128` |
 | `podman pull ghcr.io/varkir/9router` → `unauthorized` / `denied` | Package masih private: login dulu (`podman login ghcr.io`) atau jadikan public di GitHub → Packages → 9router → Package settings |
 | `build.sh` gagal saat push: `denied` / `unauthorized` | `podman login ghcr.io -u varkir` dengan token ber-izin `write:packages` |
