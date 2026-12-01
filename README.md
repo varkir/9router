@@ -15,6 +15,7 @@ secara manual dengan `podman run` — tanpa compose.
 /mnt/varkir/Podman/9router/
 ├── Containerfile      # build image (clone source dari GitHub saat build)
 ├── build.sh           # build 9Router + Headroom, tag latest, upload ke ghcr.io/varkir/9router
+├── update.sh          # backup + build + ganti container + cek kesehatan, satu perintah
 ├── entrypoint.sh      # urus izin /app/data, start Headroom, lalu jalankan 9Router
 ├── .env.example       # template variabel lingkungan
 ├── .env               # rahasia Anda (JWT_SECRET, INITIAL_PASSWORD, ...) — jangan di-commit
@@ -189,17 +190,17 @@ podman exec -it 9router sh    # masuk shell
 ### Update ke versi terbaru
 
 ```bash
-cd /mnt/varkir/Podman/9router
-tar czf ~/9router-backup-$(date +%F).tar.gz data .env   # backup dulu
-./build.sh --pull                                        # build + upload ke GHCR
-podman rm -f 9router
-# jalankan lagi perintah "podman run" di atas
-podman image prune -f
+/mnt/varkir/Podman/9router/update.sh
 ```
 
-Kalau upstream 9Router dan Headroom belum berubah, `build.sh` memakai cache
+`update.sh` membuat backup `data/` + `.env` ke `~/9router-backup-*.tar.gz`, build tanpa
+upload, mengganti container dengan perintah run di atas, lalu menunggu `/api/health` dan
+Headroom `/readyz`. Bila build gagal, container lama tetap jalan. Bila cek gagal, skrip
+mencetak log dan keluar dengan kode 1. Upload ke GHCR sesudahnya: `./build.sh` (memakai cache).
+
+Kalau upstream 9Router dan Headroom belum berubah, build memakai cache
 sehingga selesai dalam hitungan detik. Rollback: build ulang versi lama, misalnya
-`NINEROUTER_REF=v0.5.109 HEADROOM_VERSION=0.43.0 ./build.sh`, lalu buat ulang container.
+`NINEROUTER_REF=v0.5.109 HEADROOM_VERSION=0.43.0 ./update.sh`.
 
 ### Backup
 

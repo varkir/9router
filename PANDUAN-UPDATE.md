@@ -13,7 +13,16 @@ podman run -d --name 9router --network varkir --ip 10.20.0.13 -p 20128:20128 \
   --restart always ghcr.io/varkir/9router:latest
 ```
 
-## Update
+## Update cepat
+
+```bash
+/mnt/varkir/Podman/9router/update.sh
+```
+
+Skrip ini menjalankan langkah 2-5 dan 7 di bawah. Bila cek gagal, skrip mencetak log dan keluar
+dengan kode 1. Rollback: `NINEROUTER_REF=v0.5.109 HEADROOM_VERSION=0.43.0 ./update.sh`.
+
+## Update manual
 
 1. Cek versi yang sedang jalan dan versi upstream.
 

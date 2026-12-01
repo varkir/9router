@@ -43,6 +43,7 @@ podman run -d --name 9router --network varkir --ip 10.20.0.13 -p 20128:20128 \
 |------|-----|
 | `Containerfile` | Multi-stage, base `node:22-trixie-slim` (Debian/glibc; wheel `headroom-ai` hanya manylinux, jadi jangan kembali ke Alpine): `source` (git clone `NINEROUTER_REF`, dikunci ke `NINEROUTER_COMMIT`) → `builder` (`npm install` + `next build`) → `runner` (standalone + tini + ffmpeg + venv `/opt/headroom` dengan `headroom-ai[proxy,code]==HEADROOM_VERSION`) |
 | `build.sh` | Resolusi commit upstream (`git ls-remote`) + versi (`package.json`) + versi Headroom (PyPI) → `podman build --format docker` → tag `latest` → `podman push` (`PUSH=0` untuk lewati) |
+| `update.sh` | Backup `data/` + `.env` → `PUSH=0 ./build.sh --pull` → `podman rm -f` + perintah run kanonik (harus sama dengan blok kanonik) → tunggu `/api/health` + Headroom `/readyz` → `podman image prune -f` |
 | `entrypoint.sh` | Root → `chown` data lalu jalankan ulang dirinya sebagai `node` (`setpriv`); non-root → start `headroom proxy` di background (loop restart, `HEADROOM_ENABLED=0` mematikan) lalu `exec` 9Router |
 | `.env.example` | Template env; `.env` asli tidak boleh di-commit |
 | `PANDUAN-UPDATE.md` | Panduan singkat update manual + perintah run (perintah run harus sama dengan blok kanonik) |
