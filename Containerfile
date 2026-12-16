@@ -40,6 +40,11 @@ RUN git clone --depth 1 ${NINEROUTER_REF:+--branch "$NINEROUTER_REF"} "${NINEROU
  && rm -rf .git \
  && node -e 'const fs=require("fs"); if (fs.existsSync("cli/package.json")) { const p=JSON.parse(fs.readFileSync("package.json")); p.version=JSON.parse(fs.readFileSync("cli/package.json")).version; fs.writeFileSync("package.json", JSON.stringify(p, null, 2)+"\n"); }'
 
+# Jawaban non-stream melaporkan token input apa adanya: cache Claude/Gemini ikut dihitung dan disebut, tanpa
+# tambahan 2000 token. Build gagal di sini bila upstream mengubah kode itu: perbarui atau hapus patch-nya.
+COPY patches/ /patches/
+RUN git apply --verbose /patches/*.patch
+
 # --------------------------------------------------------------- builder ----
 FROM ${NODE_IMAGE} AS builder
 ARG NPM_REGISTRY
