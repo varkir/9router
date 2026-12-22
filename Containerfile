@@ -60,6 +60,19 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY --from=source /src/ ./
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
+# wreq-js + playwright-core di-load dinamis (lazyRuntime.js), tidak ter-trace Next.
+# Samakan dengan Dockerfile upstream (issue #5245), diisolasi lalu disalin ke runner.
+RUN --mount=type=cache,target=/root/.npm \
+    mkdir -p /opt/lazy-runtime && cd /opt/lazy-runtime && \
+    npm init -y >/dev/null && \
+    npm install --no-save \
+      --registry="${NPM_REGISTRY}" \
+      --fetch-retries=5 \
+      --fetch-retry-factor=2 \
+      --fetch-retry-mintimeout=10000 \
+      --fetch-retry-maxtimeout=120000 \
+      --fetch-timeout=300000 \
+      wreq-js playwright-core
 
 # ---------------------------------------------------------------- runner ----
 FROM ${NODE_IMAGE} AS runner
@@ -70,11 +83,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 
 # Headroom di venv sendiri. build.sh mengisi HEADROOM_VERSION dari PyPI, jadi
-# layer ini dibangun ulang hanya saat ada rilis baru.
+# layer ini dibangun ulang hanya saat ada rilis baru. [ml] (Kompress-v2) menarik torch: versi CPU
+# (index pytorch cpu), karena wheel CUDA dari PyPI menambah beberapa GB dan GPU varkir AMD.
 ARG HEADROOM_VERSION=
 RUN --mount=type=cache,target=/root/.cache/pip \
     python3 -m venv /opt/headroom \
- && /opt/headroom/bin/pip install "headroom-ai[proxy,code]${HEADROOM_VERSION:+==$HEADROOM_VERSION}" \
+ && /opt/headroom/bin/pip install --timeout 300 --retries 10 --resume-retries 10 --extra-index-url https://download.pytorch.org/whl/cpu "headroom-ai[proxy,code,ml]${HEADROOM_VERSION:+==$HEADROOM_VERSION}" \
  && /opt/headroom/bin/headroom --version
 
 ENV NODE_ENV=production \
@@ -102,6 +116,8 @@ COPY --from=builder /app/node_modules/node-forge ./node_modules/node-forge
 COPY --from=builder /app/node_modules/next ./node_modules/next
 COPY --from=builder /app/node_modules/sql.js ./node_modules/sql.js
 COPY --from=builder /app/node_modules/node-machine-id ./node_modules/node-machine-id
+# wreq-js + playwright-core (lazy runtime dependency, lihat Dockerfile upstream).
+COPY --from=builder /opt/lazy-runtime/node_modules/. ./node_modules/
 COPY --from=source /src/.git-commit ./.git-commit
 
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
